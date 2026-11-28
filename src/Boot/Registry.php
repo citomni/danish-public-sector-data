@@ -25,8 +25,8 @@ namespace CitOmni\DanishPublicSectorData\Boot;
  *
  * Rules:
  * - Constants only: No IO, no runtime branching and no environment reads.
- * - Ship a baseline for every cfg path the package reads, with a comment on what each key
- *   controls and its unit.
+ * - Ship a baseline for every cfg path of its own that the package reads, with a comment on
+ *   what each key controls and its unit.
  * - Keep the package's cfg under danish_public_sector_data.
  */
 class Registry {
