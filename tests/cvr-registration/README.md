@@ -11,7 +11,7 @@ php tests/cvr-registration/run.php
 Expected result:
 
 ```
-47 passed, 0 failed
+50 passed, 0 failed
 ```
 
 `PASS` lines go to stdout, `FAIL` lines to stderr. The last line holds the totals, and the exit code is 1 when a check fails.
@@ -32,13 +32,15 @@ A table of failures and one of invalid answers give one case per row, named afte
 |---|---|
 | The periods of a company follow each other from the first one through every change of its fiscal year | `periodAfter()` from day to day through the first period, two transitions and ordinary years, and `periodOn()` on the first and the last day of each |
 | The first period holds a date also when it starts before the company was registered | A first period that starts before its own validity; no period before that validity |
+| The first period is the same before it starts, while it runs and after every change since | `firstPeriod()` on dates before, in and after the period |
 | Between its registration and its first period, a company has no period and the first one comes next | A first period that starts after the registration |
 | A change that is registered in advance leaves the current year as it is and comes next | Values that become valid with the transition |
 | A year that ends with February ends on its last day, whichever day is registered | `--02-28` and `--02-29` in a common year and a leap year |
 | Of several values that are valid on a date, the one whose validity starts last counts | Overlapping validities, an open start |
 | A date without a registered fiscal year has no period | No values, a missing end, validities that have ended |
+| A first period without both of its days, or with the last before the first, is no period | No values, a date before the registration, one day alone; a period of one day |
 | Registered values that contradict each other give no period | A year of six months, a change or a first period inside the year, a year that starts on 29 February |
-| A value that CVR has replaced contradicts nothing | A corrected end of the first period |
+| A value that CVR has replaced contradicts nothing | A corrected end of the first period, before and after the correction |
 | A date or a registered value that does not exist is rejected | `InvalidArgumentException` for dates and for days and months |
 | getCompanyRegistration() sends one search for the number, with the login as Basic authentication | URL, method, login, timeouts of the baseline, no redirects, the fields asked for, a string and an int |
 | getCompanyRegistration() returns what is registered today | Every key of the record, in order |

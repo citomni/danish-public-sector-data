@@ -334,6 +334,11 @@ $registration = $this->app->cvr->getCompanyRegistration('12345678');
 	'secondaryNames' => ['Example Bureau ApS'],
 	'foundingDate' => '2020-01-01',
 	'website' => 'www.example.com',
+	'firstFiscalPeriod' => [
+		'kind' => 'first',
+		'startDate' => '2020-01-01',
+		'endDate' => '2021-06-30',
+	],
 	'fiscalPeriod' => [
 		'kind' => 'ordinary',
 		'startDate' => '2026-07-01',
@@ -351,12 +356,15 @@ $registration = $this->app->cvr->getCompanyRegistration('12345678');
   of the company itself is in the company record.
 - `website` is the address as the company has registered it, often without a scheme. It is
   `null` when the company keeps it secret.
+- `firstFiscalPeriod` is the first fiscal period of the company, also when it has ended. It can
+  be shorter or longer than twelve months, so the founding date does not tell when it ended.
 - `fiscalPeriod` is the fiscal period that today's date in Denmark falls in, and
-  `nextFiscalPeriod` the one after it. `kind` is a value of `Enum\CvrFiscalPeriodKind`:
-  `first` for the first period of the company, `ordinary` for a year of twelve months, and
-  `transition` for the period (omlægningsperiode) that leads to another fiscal year.
+  `nextFiscalPeriod` the one after it.
+- `kind` is a value of `Enum\CvrFiscalPeriodKind`: `first` for the first period of the company,
+  `ordinary` for a year of twelve months, and `transition` for the period (omlægningsperiode)
+  that leads to another fiscal year.
 - CVR registers the first period, every change, and the day and month on which a year starts
-  and ends, but no list of periods. The service works the two periods out from these values.
+  and ends, but no list of periods. The service works the periods out from these values.
   A period is `null` when no fiscal year is registered for it, and when the values contradict
   each other, so let a user who needs a period type it in then.
 

@@ -23,9 +23,9 @@ use CitOmni\DanishPublicSectorData\Enum\CvrFiscalPeriodKind;
  *
  * CVR keeps no list of fiscal periods. It registers the first period, each change of the fiscal
  * year, and the day and month on which an ordinary year starts and ends, as attribute values that
- * each have a validity of their own. This class turns them into the one period that a date falls
- * in, or the one after it. Reading the values from an answer, and choosing the date, belong to the
- * caller.
+ * each have a validity of their own. This class turns them into single periods: The first one, the
+ * one that a date falls in, and the one after it. Reading the values from an answer, and choosing
+ * the date, belong to the caller.
  *
  * Rules:
  * - Pure: Every result depends only on the arguments.
@@ -54,6 +54,30 @@ class CvrFiscalCalendar {
 
 
 	/**
+	 * Return the first fiscal period of a company, as it is registered on a date.
+	 *
+	 * Behavior:
+	 * - The period can lie before the date, around it or after it. The date only decides which
+	 *   values count, because CVR can have replaced one.
+	 * - Null when the first or the last day of the period is not registered on the date, and when
+	 *   the last day lies before the first.
+	 *
+	 * Typical usage:
+	 *   $first = CvrFiscalCalendar::firstPeriod($values, '2026-12-27');
+	 *
+	 * @param  list<CvrAttributeValue>  $values  As for periodOn().
+	 * @param  string  $date  YYYY-MM-DD.
+	 * @return CvrFiscalPeriod|null  As periodOn() returns it; kind is first.
+	 * @throws \InvalidArgumentException  When the date does not exist, or a registered day of the period is not a date that exists.
+	 */
+	public static function firstPeriod(array $values, string $date): ?array {
+		self::assertDate($date);
+
+		return self::datedPeriod($values, CvrFiscalPeriodKind::First->value, $date);
+	}
+
+
+	/**
 	 * Return the fiscal period that a date falls in.
 	 *
 	 * Behavior:
@@ -78,17 +102,10 @@ class CvrFiscalCalendar {
 		self::assertDate($date);
 
 		// -- 1. A first period or a transition ---------------------------
-		foreach (self::DATED_PERIODS as $kind => [$startType, $endType]) {
-			$start = self::valueOn($values, $startType, $date);
-			$end = self::valueOn($values, $endType, $date);
-			if ($start === null || $end === null) {
-				continue;
-			}
-
-			self::assertDate($start);
-			self::assertDate($end);
-			if ($start <= $date && $date <= $end) {
-				return ['kind' => $kind, 'startDate' => $start, 'endDate' => $end];
+		foreach (\array_keys(self::DATED_PERIODS) as $kind) {
+			$period = self::datedPeriod($values, $kind, $date);
+			if ($period !== null && $period['startDate'] <= $date && $date <= $period['endDate']) {
+				return $period;
 			}
 		}
 
@@ -158,6 +175,30 @@ class CvrFiscalCalendar {
 		$firstStart = self::valueOn($values, self::DATED_PERIODS[CvrFiscalPeriodKind::First->value][0], $date);
 
 		return $firstStart !== null && $firstStart > $date ? self::periodOn($values, $firstStart) : null;
+	}
+
+
+	/**
+	 * Return the first period or the transition that is registered on a date.
+	 *
+	 * @param  list<CvrAttributeValue>  $values
+	 * @param  string  $kind  A key of DATED_PERIODS.
+	 * @param  string  $date  YYYY-MM-DD.
+	 * @return CvrFiscalPeriod|null  Null when one of its days is not registered on the date, or the last day lies before the first.
+	 * @throws \InvalidArgumentException  When a registered day of the period is not a date that exists.
+	 */
+	private static function datedPeriod(array $values, string $kind, string $date): ?array {
+		[$startType, $endType] = self::DATED_PERIODS[$kind];
+		$start = self::valueOn($values, $startType, $date);
+		$end = self::valueOn($values, $endType, $date);
+		if ($start === null || $end === null) {
+			return null;
+		}
+
+		self::assertDate($start);
+		self::assertDate($end);
+
+		return $start <= $end ? ['kind' => $kind, 'startDate' => $start, 'endDate' => $end] : null;
 	}
 
 

@@ -96,6 +96,7 @@ use CitOmni\Kernel\Service\BaseService;
  *     secondaryNames:list<string>,
  *     foundingDate:?string,
  *     website:?string,
+ *     firstFiscalPeriod:CvrFiscalPeriod|null,
  *     fiscalPeriod:CvrFiscalPeriod|null,
  *     nextFiscalPeriod:CvrFiscalPeriod|null
  * }
@@ -498,6 +499,8 @@ GRAPHQL;
 	 * - website is the address as the company has registered it, often without a scheme, such as
 	 *   www.example.com. It is null when none is registered today, and when the company keeps it
 	 *   secret. Of several, the one registered last counts.
+	 * - firstFiscalPeriod is the first fiscal period of the company, also when it has ended. It is
+	 *   null when none is registered today.
 	 * - fiscalPeriod is the fiscal period that today falls in, and nextFiscalPeriod the one after
 	 *   it. Before the first period starts, fiscalPeriod is null and nextFiscalPeriod is the first
 	 *   period. Either is null when no fiscal year is registered for it, and when the registered
@@ -542,6 +545,7 @@ GRAPHQL;
 
 		// The date is a valid one, so an invalid argument is a value that CVR has registered.
 		try {
+			$firstFiscalPeriod = CvrFiscalCalendar::firstPeriod($fiscalValues, $today);
 			$fiscalPeriod = CvrFiscalCalendar::periodOn($fiscalValues, $today);
 			$nextFiscalPeriod = CvrFiscalCalendar::periodAfter($fiscalValues, $today);
 		} catch (\InvalidArgumentException) {
@@ -553,6 +557,7 @@ GRAPHQL;
 			'secondaryNames' => self::secondaryNames($company['binavne'] ?? null, $today),
 			'foundingDate' => $foundingDate === null ? null : self::requiredDate($foundingDate, 'founding date'),
 			'website' => self::website($company['hjemmeside'] ?? null, $today),
+			'firstFiscalPeriod' => $firstFiscalPeriod,
 			'fiscalPeriod' => $fiscalPeriod,
 			'nextFiscalPeriod' => $nextFiscalPeriod,
 		];

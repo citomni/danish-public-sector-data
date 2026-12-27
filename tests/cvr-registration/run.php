@@ -145,6 +145,20 @@ function periodAfter(array $registered, string $date): ?string {
 
 
 /**
+ * Return the first fiscal period, as it is registered on a date, as text.
+ *
+ * @param  list<array{0:string,1:string,2:?string,3:?string}>  $registered  Values as [type, value, valid from, valid to].
+ * @param  string  $date
+ * @return string|null  Such as "first 2019-03-28 2019-12-31".
+ */
+function firstPeriod(array $registered, string $date): ?string {
+	$period = CvrFiscalCalendar::firstPeriod(values($registered), $date);
+
+	return $period === null ? null : \implode(' ', $period);
+}
+
+
+/**
  * Turn values as the suite writes them into those the calendar takes.
  *
  * @param  list<array{0:string,1:string,2:?string,3:?string}>  $registered
@@ -209,6 +223,13 @@ test('The first period holds a date also when it starts before the company was r
 	same(periodAfter(STARTED_EARLY, '2016-10-10'), null, 'After a day before the registration');
 });
 
+test('The first period is the same before it starts, while it runs and after every change since', function (): void {
+	foreach (['2019-02-11', '2019-06-30', '2020-01-01', '2026-12-27'] as $date) {
+		same(firstPeriod(CHANGED_TWICE, $date), 'first 2019-02-15 2019-12-31', 'On ' . $date);
+	}
+	same(firstPeriod(STARTED_EARLY, '2026-12-27'), 'first 2016-05-01 2017-04-30', 'Of a company whose first period starts early');
+});
+
 test('Between its registration and its first period, a company has no period and the first one comes next', function (): void {
 	same(periodOn(CHANGED_TWICE, '2019-02-14'), null, 'On the day before the first period');
 	same(periodAfter(CHANGED_TWICE, '2019-02-14'), 'first 2019-02-15 2019-12-31', 'After that day');
@@ -257,6 +278,17 @@ test('A date without a registered fiscal year has no period', function (): void 
 	same(periodOn([['REGNSKABSÅR_START', '--01-01', '2019-03-28', '2026-12-26'], ['REGNSKABSÅR_SLUT', '--12-31', '2019-03-28', '2026-12-26']], '2026-12-27'), null, 'After the validity of both');
 });
 
+test('A first period without both of its days, or with the last before the first, is no period', function (): void {
+	$start = ['FØRSTE_REGNSKABSPERIODE_START', '2019-03-28', '2019-03-28', null];
+
+	same(firstPeriod([], '2026-12-27'), null, 'Without any value');
+	same(firstPeriod(CHANGED_TWICE, '2019-02-10'), null, 'Before the registration');
+	same(firstPeriod([$start], '2026-12-27'), null, 'Without the last day');
+	same(firstPeriod([['FØRSTE_REGNSKABSPERIODE_SLUT', '2019-12-31', '2019-03-28', null]], '2026-12-27'), null, 'Without the first day');
+	same(firstPeriod([$start, ['FØRSTE_REGNSKABSPERIODE_SLUT', '2019-03-27', '2019-03-28', null]], '2026-12-27'), null, 'With the last day before the first');
+	same(firstPeriod([$start, ['FØRSTE_REGNSKABSPERIODE_SLUT', '2019-03-28', '2019-03-28', null]], '2026-12-27'), 'first 2019-03-28 2019-03-28', 'Of one day');
+});
+
 test('Registered values that contradict each other give no period', function (): void {
 	$start = ['REGNSKABSÅR_START', '--01-01', '2019-03-28', null];
 	$end = ['REGNSKABSÅR_SLUT', '--12-31', '2019-03-28', null];
@@ -276,6 +308,8 @@ test('A value that CVR has replaced contradicts nothing', function (): void {
 		['FØRSTE_REGNSKABSPERIODE_SLUT', '2025-12-31', '2025-08-15', null],
 	];
 
+	same(firstPeriod($registered, '2025-08-14'), 'first 2025-03-01 2026-06-30', 'First period before the correction');
+	same(firstPeriod($registered, '2025-08-15'), 'first 2025-03-01 2025-12-31', 'First period after it');
 	same(periodOn($registered, '2025-10-01'), 'first 2025-03-01 2025-12-31', 'In the first period');
 	same(periodOn($registered, '2026-12-27'), 'ordinary 2026-01-01 2026-12-31', 'In the year after it');
 });
@@ -283,6 +317,7 @@ test('A value that CVR has replaced contradicts nothing', function (): void {
 test('A date or a registered value that does not exist is rejected', function (): void {
 	foreach (['2026-02-29', '2026-1-1', '27-12-2026', '2026-12-27 ', ''] as $date) {
 		throws(\InvalidArgumentException::class, static fn() => CvrFiscalCalendar::periodOn([], $date));
+		throws(\InvalidArgumentException::class, static fn() => CvrFiscalCalendar::firstPeriod([], $date));
 	}
 	foreach ([
 		['REGNSKABSÅR_START', '01-01'],
@@ -293,6 +328,10 @@ test('A date or a registered value that does not exist is rejected', function ()
 	] as [$type, $invalid]) {
 		$registered = \array_map(static fn(array $value): array => $value[0] === $type ? [$type, $invalid, null, null] : $value, CHANGED_TWICE);
 		throws(\InvalidArgumentException::class, static fn() => CvrFiscalCalendar::periodOn(values($registered), '2026-12-27'));
+	}
+	foreach (['FØRSTE_REGNSKABSPERIODE_START', 'FØRSTE_REGNSKABSPERIODE_SLUT'] as $type) {
+		$registered = \array_map(static fn(array $value): array => $value[0] === $type ? [$type, '2019-02-30', null, null] : $value, CALENDAR_YEAR);
+		throws(\InvalidArgumentException::class, static fn() => CvrFiscalCalendar::firstPeriod(values($registered), '2026-12-27'));
 	}
 });
 
@@ -448,6 +487,7 @@ test('getCompanyRegistration() returns what is registered today', function () us
 		'secondaryNames' => ['Eksempelbureauet ApS', 'Aarhus Eksempler ApS'],
 		'foundingDate' => '2019-03-28',
 		'website' => 'www.example.com',
+		'firstFiscalPeriod' => ['kind' => 'first', 'startDate' => '2019-03-28', 'endDate' => '2019-12-31'],
 		'fiscalPeriod' => ['kind' => 'ordinary', 'startDate' => $year . '-01-01', 'endDate' => $year . '-12-31'],
 		'nextFiscalPeriod' => ['kind' => 'ordinary', 'startDate' => ($year + 1) . '-01-01', 'endDate' => ($year + 1) . '-12-31'],
 	], 'Registration');
@@ -458,7 +498,7 @@ test('getCompanyRegistration() returns null for a number that the index does not
 });
 
 test('A company with nothing registered has no names, dates, website or periods', function () use ($testApp): void {
-	$nothing = ['cvrNumber' => (string)CVR_NUMBER, 'secondaryNames' => [], 'foundingDate' => null, 'website' => null, 'fiscalPeriod' => null, 'nextFiscalPeriod' => null];
+	$nothing = ['cvrNumber' => (string)CVR_NUMBER, 'secondaryNames' => [], 'foundingDate' => null, 'website' => null, 'firstFiscalPeriod' => null, 'fiscalPeriod' => null, 'nextFiscalPeriod' => null];
 
 	same(lookup($testApp, answer([['Vrvirksomhed' => ['cvrNummer' => CVR_NUMBER]]])), $nothing, 'Without the fields');
 	same(lookup($testApp, answer([company(['virksomhedMetadata' => ['stiftelsesDato' => null], 'binavne' => [], 'hjemmeside' => [], 'attributter' => []])])), $nothing, 'With empty fields');
@@ -553,6 +593,10 @@ foreach ([
 	'A fiscal year that starts on a day that does not exist' => answer([company(['attributter' => [
 		['type' => 'REGNSKABSÅR_START', 'vaerdier' => [entry(['vaerdi' => '--02-30'], '2019-03-28')]],
 		['type' => 'REGNSKABSÅR_SLUT', 'vaerdier' => [entry(['vaerdi' => '--12-31'], '2019-03-28')]],
+	]])]),
+	'A first period that ends on a day that does not exist' => answer([company(['attributter' => [
+		['type' => 'FØRSTE_REGNSKABSPERIODE_START', 'vaerdier' => [entry(['vaerdi' => '2019-03-28'], '2019-03-28')]],
+		['type' => 'FØRSTE_REGNSKABSPERIODE_SLUT', 'vaerdier' => [entry(['vaerdi' => '2019-11-31'], '2019-03-28')]],
 	]])]),
 ] as $failure => $answer) {
 	test($failure . ' is rejected', function () use ($testApp, $answer): void {
