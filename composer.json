@@ -25,6 +25,9 @@
         "php": "^8.5",
         "citomni/infrastructure": "^1.0.1.1"
     },
+    "require-dev": {
+        "citomni/testing": "^1.0@dev"
+    },
     "suggest": {
         "citomni/cli": "Runs the bbr:schema-check command."
     },

@@ -16,20 +16,29 @@ declare(strict_types=1);
 namespace CitOmni\DanishPublicSectorData\Service;
 
 use CitOmni\DanishPublicSectorData\Exception\InvalidResponseException;
+use CitOmni\DanishPublicSectorData\Support\CvrIndexClient;
 use CitOmni\DanishPublicSectorData\Support\DatafordelerClient;
+use CitOmni\DanishPublicSectorData\Util\CvrFiscalCalendar;
 use CitOmni\Kernel\Service\BaseService;
 
 /**
  * Cvr: Service that reads companies and production units from the Danish CVR register.
  *
  * Gives host apps CVR data by CVR number or P-number as package-owned arrays: The GraphQL
- * relations of Datafordeler stay inside, and the result shapes do not follow its schema.
- * Authentication and transport belong to DatafordelerClient.
+ * relations of Datafordeler and the documents of the CVR index stay inside, and the result shapes
+ * do not follow either schema. Authentication and transport belong to DatafordelerClient and
+ * CvrIndexClient, and working out a fiscal period from the registered values to CvrFiscalCalendar.
  *
  * Rules:
  * - Query only CVR data that is not access-restricted.
+ * - Name every field that a search of the CVR index returns, and never one about the participants
+ *   of a company (deltagerRelation), who are persons.
+ * - Ask the CVR index only for what the lookups in Datafordeler do not give, and create its client
+ *   only in a lookup that needs it, so that every other lookup works without a login to the index.
  * - Return what CVR holds; never fill a value in from another register.
  *
+ * @phpstan-import-type CvrAttributeValue from CvrFiscalCalendar
+ * @phpstan-import-type CvrFiscalPeriod from CvrFiscalCalendar
  * @phpstan-type CvrAddress array{
  *     type:?string,
  *     formatted:?string,
@@ -82,6 +91,14 @@ use CitOmni\Kernel\Service\BaseService;
  *     industries:CvrIndustries,
  *     productionUnits:list<CvrProductionUnit>|null
  * }
+ * @phpstan-type CvrRegistration array{
+ *     cvrNumber:string,
+ *     secondaryNames:list<string>,
+ *     foundingDate:?string,
+ *     website:?string,
+ *     fiscalPeriod:CvrFiscalPeriod|null,
+ *     nextFiscalPeriod:CvrFiscalPeriod|null
+ * }
  * @phpstan-type CvrEmployees array{
  *     count:?int,
  *     intervalFrom:?int,
@@ -106,6 +123,18 @@ class Cvr extends BaseService {
 
 	/** Part of the employment type of every figure that counts employees. */
 	private const string EMPLOYEE_COUNT_TYPE = 'AntalAnsatte'; // Assumes that the types that count persons contain this, as AarsbeskaeftigelseAntalAnsatte does, and that the types that count full-time equivalents (AntalAarsvaerk) do not.
+
+	/** Fields of a company in the CVR index that its registration is read from. */
+	private const array REGISTRATION_FIELDS = [
+		'Vrvirksomhed.cvrNummer',
+		'Vrvirksomhed.virksomhedMetadata.stiftelsesDato', // Assumes that Vrvirksomhed.stiftelsesDato stays empty, as the index leaves it.
+		'Vrvirksomhed.binavne',
+		'Vrvirksomhed.hjemmeside',
+		'Vrvirksomhed.attributter',
+	];
+
+	/** Timezone of the dates in CVR. */
+	private const string TIMEZONE = 'Europe/Copenhagen';
 
 	/** GraphQL selection of the name, address, industry, and contact relations of one CVR entity. */
 	private const string ENTITY_SELECTION = <<<'GRAPHQL'
@@ -455,6 +484,78 @@ GRAPHQL;
 				'P-number must be an int or a string of exactly ten digits, the first of them 1-9.'
 			)
 		);
+	}
+
+	/**
+	 * Return what the CVR index holds about one company beyond its company record.
+	 *
+	 * Asks the CVR index of Erhvervsstyrelsen, which takes a login of its own, so an app that needs
+	 * no more than getCompany() returns can do without one.
+	 *
+	 * Behavior:
+	 * - secondaryNames holds the secondary names (binavne) that are registered today, each once and
+	 *   in the order of the index.
+	 * - website is the address as the company has registered it, often without a scheme, such as
+	 *   www.example.com. It is null when none is registered today, and when the company keeps it
+	 *   secret. Of several, the one registered last counts.
+	 * - fiscalPeriod is the fiscal period that today falls in, and nextFiscalPeriod the one after
+	 *   it. Before the first period starts, fiscalPeriod is null and nextFiscalPeriod is the first
+	 *   period. Either is null when no fiscal year is registered for it, and when the registered
+	 *   values contradict each other.
+	 * - Today is the date in Denmark at the time of the call.
+	 * - Sends one request.
+	 *
+	 * Typical usage:
+	 *   $registration = $this->app->cvr->getCompanyRegistration('12345678');
+	 *
+	 * @param  int|string  $cvrNumber  Eight digits, the first of them 1-9.
+	 * @return CvrRegistration|null  Null when the index has no company with the number.
+	 * @throws \InvalidArgumentException  When the CVR number does not have eight digits or starts with 0.
+	 * @throws \UnexpectedValueException  When cfg danish_public_sector_data.cvr_index is invalid.
+	 * @throws \CitOmni\DanishPublicSectorData\Exception\PublicDataException  When the remote lookup fails or is malformed, also for lack of a login.
+	 * @see \CitOmni\DanishPublicSectorData\Util\CvrFiscalCalendar::periodOn()  How a fiscal period is found.
+	 */
+	public function getCompanyRegistration(int|string $cvrNumber): ?array {
+		[$requested] = self::lookupNumbers(
+			[$cvrNumber],
+			self::CVR_NUMBER_PATTERN,
+			'CVR number must be an int or a string of exactly eight digits, the first of them 1-9.'
+		);
+
+		$documents = new CvrIndexClient($this->app)->search('virksomhed', [
+			'size' => 2, // One more than expected, so a second company with the number shows.
+			'_source' => self::REGISTRATION_FIELDS,
+			'query' => ['terms' => ['Vrvirksomhed.cvrNummer' => [$requested]]],
+		]);
+		if ($documents === []) {
+			return null;
+		}
+
+		$company = $documents[0]['Vrvirksomhed'] ?? null;
+		if (\count($documents) > 1 || !\is_array($company) || self::requiredInt($company['cvrNummer'] ?? null, 'CVR number') !== $requested) {
+			throw new InvalidResponseException('CVR response does not hold the one company that was requested.');
+		}
+
+		$today = new \DateTimeImmutable('now', new \DateTimeZone(self::TIMEZONE))->format('Y-m-d');
+		$foundingDate = $company['virksomhedMetadata']['stiftelsesDato'] ?? null;
+		$fiscalValues = self::fiscalValues($company['attributter'] ?? null);
+
+		// The date is a valid one, so an invalid argument is a value that CVR has registered.
+		try {
+			$fiscalPeriod = CvrFiscalCalendar::periodOn($fiscalValues, $today);
+			$nextFiscalPeriod = CvrFiscalCalendar::periodAfter($fiscalValues, $today);
+		} catch (\InvalidArgumentException) {
+			throw new InvalidResponseException('CVR response contains an invalid value of a fiscal period.');
+		}
+
+		return [
+			'cvrNumber' => (string)$requested,
+			'secondaryNames' => self::secondaryNames($company['binavne'] ?? null, $today),
+			'foundingDate' => $foundingDate === null ? null : self::requiredDate($foundingDate, 'founding date'),
+			'website' => self::website($company['hjemmeside'] ?? null, $today),
+			'fiscalPeriod' => $fiscalPeriod,
+			'nextFiscalPeriod' => $nextFiscalPeriod,
+		];
 	}
 
 	/**
@@ -1269,6 +1370,136 @@ GRAPHQL;
 				'periodStart' => $periodStart,
 				'periodEnd' => $periodEnd,
 			],
+		];
+	}
+
+	/**
+	 * Return the secondary names of a company in the CVR index that are registered on a date.
+	 *
+	 * @param  mixed  $entries  Raw binavne list.
+	 * @param  string  $date  YYYY-MM-DD.
+	 * @return list<string>  Each name once, in the order of the list.
+	 * @throws \CitOmni\DanishPublicSectorData\Exception\InvalidResponseException  When the list, a validity or a name of that date is invalid.
+	 */
+	private static function secondaryNames(mixed $entries, string $date): array {
+		$names = [];
+
+		foreach (self::entriesOn($entries, $date, 'secondary name') as $entry) {
+			$names[] = self::requiredString($entry['navn'] ?? null, 'secondary name');
+		}
+
+		return \array_values(\array_unique($names));
+	}
+
+	/**
+	 * Return the website of a company in the CVR index that is registered on a date.
+	 *
+	 * @param  mixed  $entries  Raw hjemmeside list.
+	 * @param  string  $date  YYYY-MM-DD.
+	 * @return string|null  As registered; null when there is none that the company does not keep secret.
+	 * @throws \CitOmni\DanishPublicSectorData\Exception\InvalidResponseException  When the list, a validity or a website of that date is invalid.
+	 */
+	private static function website(mixed $entries, string $date): ?string {
+		$website = null;
+		$latest = '';
+
+		foreach (self::entriesOn($entries, $date, 'website') as $entry) {
+			$address = \trim((string)self::nullableString($entry['kontaktoplysning'] ?? null));
+			$validFrom = (string)self::validity($entry)['validFrom'];
+			if (($entry['hemmelig'] ?? false) === false && $address !== '' && $validFrom >= $latest) {
+				$website = $address;
+				$latest = $validFrom;
+			}
+		}
+
+		return $website;
+	}
+
+	/**
+	 * Return the registered values that decide the fiscal periods of a company in the CVR index.
+	 *
+	 * @param  mixed  $attributes  Raw attributter list.
+	 * @return list<CvrAttributeValue>  Values of the types that CvrFiscalCalendar reads, in the order of the list and without empty ones.
+	 * @throws \CitOmni\DanishPublicSectorData\Exception\InvalidResponseException  When the list, or a value or validity of one of those types, is invalid.
+	 */
+	private static function fiscalValues(mixed $attributes): array {
+		$values = [];
+
+		foreach (self::entries($attributes, 'attribute') as $attribute) {
+			$type = self::requiredString($attribute['type'] ?? null, 'attribute type');
+			if (!\in_array($type, CvrFiscalCalendar::ATTRIBUTE_TYPES, true)) {
+				continue;
+			}
+
+			foreach (self::entries($attribute['vaerdier'] ?? null, 'attribute value') as $entry) {
+				$value = (string)self::nullableString($entry['vaerdi'] ?? null);
+				if ($value !== '') {
+					$values[] = ['type' => $type, 'value' => $value] + self::validity($entry);
+				}
+			}
+		}
+
+		return $values;
+	}
+
+	/**
+	 * Return the entries of a list in the CVR index that are valid on a date.
+	 *
+	 * @param  mixed  $entries  Raw list; null is an empty one.
+	 * @param  string  $date  YYYY-MM-DD.
+	 * @param  string  $label  Safe entry label for diagnostics.
+	 * @return list<array<string,mixed>>
+	 * @throws \CitOmni\DanishPublicSectorData\Exception\InvalidResponseException  When the list, an entry or a validity is invalid.
+	 */
+	private static function entriesOn(mixed $entries, string $date, string $label): array {
+		$valid = [];
+
+		foreach (self::entries($entries, $label) as $entry) {
+			['validFrom' => $from, 'validTo' => $to] = self::validity($entry);
+			if (($from === null || $from <= $date) && ($to === null || $to >= $date)) {
+				$valid[] = $entry;
+			}
+		}
+
+		return $valid;
+	}
+
+	/**
+	 * Check that a value of the CVR index is a list of objects.
+	 *
+	 * @param  mixed  $entries  Raw list; null is an empty one.
+	 * @param  string  $label  Safe entry label for diagnostics.
+	 * @return list<array<string,mixed>>
+	 * @throws \CitOmni\DanishPublicSectorData\Exception\InvalidResponseException  When it is not.
+	 */
+	private static function entries(mixed $entries, string $label): array {
+		$entries ??= [];
+		if (!\is_array($entries) || !\array_is_list($entries) || \array_any($entries, static fn(mixed $entry): bool => !\is_array($entry))) {
+			throw new InvalidResponseException('CVR response contains an invalid ' . $label . ' list.');
+		}
+
+		return $entries;
+	}
+
+	/**
+	 * Return the validity of an entry in the CVR index.
+	 *
+	 * @param  array<string,mixed>  $entry  Raw entry with a periode.
+	 * @return array{validFrom:?string,validTo:?string}  Inclusive dates as YYYY-MM-DD; null leaves that end open.
+	 * @throws \CitOmni\DanishPublicSectorData\Exception\InvalidResponseException  When the periode is missing or one of its dates is invalid.
+	 */
+	private static function validity(array $entry): array {
+		$period = $entry['periode'] ?? null;
+		if (!\is_array($period)) {
+			throw new InvalidResponseException('CVR response contains an entry without a validity.');
+		}
+
+		$from = $period['gyldigFra'] ?? null;
+		$to = $period['gyldigTil'] ?? null;
+
+		return [
+			'validFrom' => $from === null ? null : self::requiredDate($from, 'validity start'),
+			'validTo' => $to === null ? null : self::requiredDate($to, 'validity end'),
 		];
 	}
 

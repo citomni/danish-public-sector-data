@@ -78,6 +78,11 @@ class Registry {
 				'service' => 'flexibleCurrent', // Datafordeler service for CVR data; must not be empty.
 				'version' => 'v3',              // Version of that service; must not be empty.
 			],
+			'cvr_index' => [
+				'base_url'        => 'https://distribution.virk.dk:8443', // Server of Erhvervsstyrelsen's CVR index; must be HTTPS, because the login travels with every search.
+				'timeout'         => 15,                                  // Request timeout in seconds, >= 0.
+				'connect_timeout' => 5,                                   // Connect timeout in seconds, >= 0.
+			],
 			'ejf' => [
 				'service' => 'flexibleCurrent', // Datafordeler service for Ejerfortegnelsen (EJF) data; must not be empty.
 				'version' => 'v3',              // Version of that service; must not be empty.

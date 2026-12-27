@@ -16,7 +16,7 @@ Expected result:
 
 `PASS` lines go to stdout, `FAIL` lines to stderr. The last line holds the totals, and the exit code is 1 when a check fails.
 
-One case needs `vendor/` from `composer install` in the package root: the transport failure of the token request throws the real `\CitOmni\Infrastructure\Exception\CurlException`. Without `vendor/`, that case fails with a message that says so, and the suite ends with `95 passed, 1 failed`.
+One case needs citomni/infrastructure in the directory in `CITOMNI_TEST_VENDOR`, which holds packages as `<vendor>/<name>`: the transport failure of the token request throws the real `\CitOmni\Infrastructure\Exception\CurlException`. Without the package, that case is skipped, and the suite ends with `95 passed, 0 failed, 1 skipped`.
 
 ## How it works
 
@@ -42,7 +42,7 @@ The curl double keeps every query document sent. The last case checks them all a
 | A token answer that is not JSON fails the lookup and sends no query | `InvalidResponseException` |
 | A token answer without access_token fails the lookup and sends no query | `InvalidResponseException` |
 | A token with a line break fails the lookup and sends no query | `InvalidResponseException`, so the token never reaches a header |
-| A transport failure of the token request fails the lookup with a RemoteServiceException and sends no query | `CurlException` of citomni/infrastructure as `RemoteServiceException` itself; needs `vendor/` |
+| A transport failure of the token request fails the lookup with a RemoteServiceException and sends no query | `CurlException` of citomni/infrastructure as `RemoteServiceException` itself; needs that package |
 | A 401 on the query fails the lookup and discards its token, so the next lookup asks for a new one | The token is discarded |
 | A 429 on the query fails the lookup with a RateLimitException and keeps its token | The token is kept |
 | A token URL that is not HTTPS or an empty EJF service is rejected when the service is created | `UnexpectedValueException` from cfg |

@@ -23,6 +23,7 @@ The provider currently exposes normalized CVR, BBR, EJF ownership and administra
 - An enabled `CitOmni\Infrastructure\Boot\Registry` in the host app
 - A Datafordeler IT-system with an API key for non-access-restricted data when using Datafordeler-backed lookups
 - A Shared Secret of that IT-system and an approved data access for Ejerfortegnelsen (EJF) when using `ejf`
+- A login to the CVR index of Erhvervsstyrelsen when using `cvr->getCompanyRegistration()`; see [Registration](#registration)
 
 ## Install
 
@@ -317,6 +318,80 @@ Datafordeler cannot filter employment figures by type or period, so the service 
 every figure of each company or production unit, its whole history included, and chooses
 the latest itself.
 
+### Registration
+
+Datafordeler has no founding date, website or fiscal year of a company, and its schema marks no
+name as a secondary one. These come from the CVR index of Erhvervsstyrelsen, for one company at a
+time:
+
+```php
+$registration = $this->app->cvr->getCompanyRegistration('12345678');
+```
+
+```php
+[
+	'cvrNumber' => '12345678',
+	'secondaryNames' => ['Example Bureau ApS'],
+	'foundingDate' => '2020-01-01',
+	'website' => 'www.example.com',
+	'fiscalPeriod' => [
+		'kind' => 'ordinary',
+		'startDate' => '2026-07-01',
+		'endDate' => '2027-06-30',
+	],
+	'nextFiscalPeriod' => [
+		'kind' => 'transition',
+		'startDate' => '2027-07-01',
+		'endDate' => '2027-12-31',
+	],
+]
+```
+
+- `secondaryNames` holds the secondary names (binavne) that are registered today. The name
+  of the company itself is in the company record.
+- `website` is the address as the company has registered it, often without a scheme. It is
+  `null` when the company keeps it secret.
+- `fiscalPeriod` is the fiscal period that today's date in Denmark falls in, and
+  `nextFiscalPeriod` the one after it. `kind` is a value of `Enum\CvrFiscalPeriodKind`:
+  `first` for the first period of the company, `ordinary` for a year of twelve months, and
+  `transition` for the period (omlægningsperiode) that leads to another fiscal year.
+- CVR registers the first period, every change, and the day and month on which a year starts
+  and ends, but no list of periods. The service works the two periods out from these values.
+  A period is `null` when no fiscal year is registered for it, and when the values contradict
+  each other, so let a user who needs a period type it in then.
+
+The index takes a login of its own, which Erhvervsstyrelsen gives on
+[application](https://datacvr.virk.dk/artikel/system-til-system-adgang-til-cvr-data). Store it
+with the other secrets of the app:
+
+```php
+return [
+	'cvr_index.username' => 'YOUR_USER_NAME',
+	'cvr_index.password' => 'YOUR_PASSWORD',
+];
+```
+
+- Only `getCompanyRegistration()` uses the login. Every other lookup works without it, and also
+  when the index does not answer. An app that fills in a form can therefore call `getCompany()`
+  first, and go on without the registration when `getCompanyRegistration()` throws a
+  `PublicDataException`.
+- Erhvervsstyrelsen can close an access that loads the index too much, so limit how often a user
+  can start the lookup.
+- The login goes only in the `Authorization` header of a request over HTTPS.
+- The server and the timeouts are in cfg `danish_public_sector_data.cvr_index`. The server listens
+  on port 8443, which a firewall for outbound traffic must let through.
+- A search that the index answers only in part fails, so `null` always means that the index has no
+  company with the number.
+- The index also holds the owners and the management of a company, who are persons. The service
+  never asks for them.
+
+The local suite checks the fiscal periods, the search and the failures against scripted
+answers, without network requests:
+
+```bash
+php tests/cvr-registration/run.php
+```
+
 ### Requests
 
 Datafordeler accepts at most 100 values in one `in` filter and returns at most 1000 rows
@@ -334,6 +409,7 @@ and production unit, a call takes these requests:
 | `getProductionUnits()` | 1 per 100 distinct numbers |
 | `getCompanyEmployees()` | Per 100 distinct numbers: 1, plus 1 per started 1000 employment figures (at least 1) of the companies found |
 | `getProductionUnitEmployees()` | Per 100 distinct numbers: 1, plus 1 per started 1000 employment figures (at least 1) of the production units found |
+| `getCompanyRegistration()` | 1, to the CVR index instead of Datafordeler |
 
 The production units of a company are selected by the company's CVR number rather than by
 P-number, so a company with 1,323 production units takes three requests, full
@@ -436,9 +512,10 @@ postal address for backwards-compatible lookup behavior. `postalAddress` exposes
 postal address explicitly when CVR supplies one. Industry sequence `0` is normalized as
 the primary industry; sequences `1` through `3` are returned as secondary industries.
 
-The normalized CVR records intentionally remain limited to fields exposed by the selected
-Datafordeler GraphQL contract. Source-specific payloads are not part of them and must not
-leak into application persistence contracts.
+The company and production-unit records intentionally remain limited to fields exposed by the
+selected Datafordeler GraphQL contract; what only the CVR index holds is in the
+[registration](#registration). Source-specific payloads are not part of any of them and must
+not leak into application persistence contracts.
 
 The local suite checks the requests, batching, pagination, normalization and the choice of
 the latest employee figure against scripted responses, and every query document against
@@ -805,10 +882,12 @@ The provider keeps the boundaries intentionally small:
 - `Service\Ejf` returns normalized ownerships, transfers and administrations from Ejerfortegnelsen.
 - `Service\VatRegistration` is the public VAT-registration status capability.
 - `Support\DatafordelerClient` owns Datafordeler authentication with the API key or the Shared Secret and its access tokens, GraphQL transport, response validation, and safe exception translation.
+- `Support\CvrIndexClient` owns the login to the CVR index, its search transport and the validation of its answers.
 - `Support\DkJordWfsClient` isolates anonymous DKjord WFS transport and GeoJSON response validation.
 - `Support\SkatVatWebClient` isolates the temporary public SKAT web-flow transport details.
 - `Exception` contains transport-agnostic integration failure semantics.
-- `Enum` holds vocabularies that host apps store, such as `SoilContaminationStatus`, `EjfOwnerType` and `EjfPartyType`, and the choice of Datafordeler credentials, `DatafordelerAuthentication`.
+- `Util\CvrFiscalCalendar` works out the fiscal periods of a company from the values that CVR registers.
+- `Enum` holds vocabularies that host apps store, such as `SoilContaminationStatus`, `EjfOwnerType`, `EjfPartyType` and `CvrFiscalPeriodKind`, and the choice of Datafordeler credentials, `DatafordelerAuthentication`.
 - No SQL, HTTP controller behavior, or CLI output belongs in these services.
 
 New public-sector sources should be added only when there is a concrete consumer.
@@ -839,13 +918,18 @@ php tests/cfg-reads/run.php
 
 ## Develop the package
 
-Install the dependencies in the package root and run every suite. The suites make no network
+Run every suite in the package root; `composer test` does the same. The suites make no network
 requests. Each suite folder in `tests/` has a README with its checks and expected totals.
 
 ```bash
-composer install
-composer test
+php tests/run.php
 ```
+
+The package needs no `composer install`. The [runner](https://github.com/citomni/testing#runner)
+and the packages that the suites load come from the directory in the environment variable
+`CITOMNI_TEST_VENDOR`, which holds them as `<vendor>/<name>`: the `vendor/` of an app that has
+citomni/testing, or a directory with a checkout of each package. Without it, `tests/run.php`
+fails.
 
 ## Data and licensing
 

@@ -31,8 +31,8 @@ use CitOmni\Infrastructure\Exception\CurlException;
  * is made. Every query document that is sent is also checked against the bundled flexibleCurrent
  * v3 schema.
  *
- * The case of a failed token transfer throws the CurlException of citomni/infrastructure, so it
- * needs vendor/: Run "composer install" in the package root first.
+ * The case of a failed token transfer throws the CurlException of citomni/infrastructure, so it is
+ * skipped when CITOMNI_TEST_VENDOR does not hold that package.
  *
  * Usage:
  *   php tests/ejf/run.php
@@ -857,15 +857,18 @@ foreach ([
 	});
 }
 
-test('A transport failure of the token request fails the lookup with a RemoteServiceException and sends no query', function (): void {
-	check(\class_exists(CurlException::class), 'citomni/infrastructure was not found in vendor/. Run "composer install" in the package root first.');
-
-	newClient();
-	script([new CurlException('Timeout.')]);
-	$error = throws(RemoteServiceException::class, fn() => ejf()->getOwnerships([1001]));
-	check($error::class === RemoteServiceException::class, 'Expected exactly ' . RemoteServiceException::class . ', got ' . $error::class . '.');
-	check(\count(transport()->requests) === 1, 'A failed token request sends no query.');
-});
+$transportFailure = 'A transport failure of the token request fails the lookup with a RemoteServiceException and sends no query';
+if (\class_exists(CurlException::class)) {
+	test($transportFailure, function (): void {
+		newClient();
+		script([new CurlException('Timeout.')]);
+		$error = throws(RemoteServiceException::class, fn() => ejf()->getOwnerships([1001]));
+		check($error::class === RemoteServiceException::class, 'Expected exactly ' . RemoteServiceException::class . ', got ' . $error::class . '.');
+		check(\count(transport()->requests) === 1, 'A failed token request sends no query.');
+	});
+} else {
+	skip($transportFailure, "Needs citomni/infrastructure; set CITOMNI_TEST_VENDOR to a directory that holds the packages as <vendor>/<name>, such as an app's vendor/.");
+}
 
 test('A 401 on the query fails the lookup and discards its token, so the next lookup asks for a new one', function (): void {
 	newClient();
